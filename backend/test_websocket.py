@@ -962,3 +962,269 @@ def test_disconnect_cleans_up_multiple_pending_completion_tasks(
     assert "WebSocket disconnected" in output
     assert "WebSocket completion tasks cleaned up." in output
     assert "Active AI generation cleaned up." in output
+
+def test_websocket_streaming_delivers_ordered_chunks():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    expected_chunks = [
+        "Hello!",
+        " This is",
+        " a simulated",
+        " streaming",
+        " AI response."
+    ]
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            websocket.send_json({
+                "type": "start_streaming"
+            })
+
+            started = websocket.receive_json()
+
+            assert started["type"] == "generation_started"
+
+            generation_id = started["generation_id"]
+
+            received_chunks = []
+
+            for _ in range(5):
+                message = websocket.receive_json()
+
+                assert message["type"] == "ai_chunk"
+
+                assert message["generation_id"] == generation_id
+
+                received_chunks.append(message["content"])
+
+            assert received_chunks == expected_chunks
+
+            assert "".join(received_chunks) == (
+                "Hello! This is a simulated streaming AI response."
+            )
+
+def test_websocket_streaming_stops_after_interruption():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            websocket.send_json({
+                "type": "start_streaming"
+            })
+
+            started = websocket.receive_json()
+
+            assert started["type"] == "generation_started"
+
+            generation_id = started["generation_id"]
+
+            first_chunk = websocket.receive_json()
+
+            assert first_chunk == {
+                "type": "ai_chunk",
+                "generation_id": generation_id,
+                "content": "Hello!"
+            }
+
+            websocket.send_json({
+                "type": "interrupt"
+            })
+
+            interrupted = websocket.receive_json()
+
+            assert interrupted["type"] == "interruption_acknowledged"
+
+            websocket.send_json({
+                "type": "echo",
+                "content": "stream interruption checkpoint"
+            })
+           
+            echoed = websocket.receive_json()
+
+            assert echoed["type"] == "message"
+
+            assert echoed["content"] == (
+                'Backend received: {"type":"echo","content":"stream interruption checkpoint"}'
+            )
+
+def test_interrupted_stream_does_not_contaminate_next_generation():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    expected_chunks = [
+        "Hello!",
+        " This is",
+        " a simulated",
+        " streaming",
+        " AI response."
+    ]
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            websocket.send_json({
+                "type": "start_streaming"
+            })
+
+            first_started = websocket.receive_json()
+
+            assert first_started["type"] == "generation_started"
+
+            first_generation_id = first_started["generation_id"]
+
+            first_chunk = websocket.receive_json()
+
+            assert first_chunk == {
+                "type": "ai_chunk",
+                "generation_id": first_generation_id,
+                "content": "Hello!"
+            }
+
+            websocket.send_json({
+                "type": "interrupt"
+            })
+
+            interruption = websocket.receive_json()
+
+            assert interruption["type"] == "interruption_acknowledged"
+
+            websocket.send_json({
+                "type": "start_streaming"
+            })
+
+            second_started = websocket.receive_json()
+
+            assert second_started["type"] == "generation_started"
+
+            second_generation_id = second_started["generation_id"]
+
+            assert second_generation_id > first_generation_id
+
+            received_chunks = []
+
+            for _ in range(5):
+                message = websocket.receive_json()
+
+                assert message["type"] == "ai_chunk"
+
+                assert message["generation_id"] == second_generation_id
+
+                received_chunks.append(message["content"])
+
+            assert received_chunks == expected_chunks
+
+def test_websocket_streaming_sends_completion_after_all_chunks():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    expected_chunks = [
+        "Hello!",
+        " This is",
+        " a simulated",
+        " streaming",
+        " AI response."
+    ]
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            websocket.send_json({
+                "type": "start_streaming"
+            })
+
+            started = websocket.receive_json()
+
+            assert started["type"] == "generation_started"
+
+            generation_id = started["generation_id"]
+
+            received_chunks = []
+
+            for _ in range(5):
+                message = websocket.receive_json()
+
+                assert message["type"] == "ai_chunk"
+                assert message["generation_id"] == generation_id
+
+                received_chunks.append(message["content"])
+
+            assert received_chunks == expected_chunks
+
+            completion = websocket.receive_json()
+
+            assert completion == {
+                "type": "stream_complete",
+                "generation_id": generation_id
+            }
+
+def test_interrupted_stream_recovery_completes_only_new_generation():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    expected_chunks = [
+        "Hello!",
+        " This is",
+        " a simulated",
+        " streaming",
+        " AI response."
+    ]
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            websocket.send_json({
+                "type": "start_streaming"
+            })
+
+            first_started = websocket.receive_json()
+
+            assert first_started["type"] == "generation_started"
+
+            first_generation_id = first_started["generation_id"]
+
+            first_chunk = websocket.receive_json()
+
+            assert first_chunk == {
+                "type": "ai_chunk",
+                "generation_id": first_generation_id,
+                "content": "Hello!"
+            }
+
+            websocket.send_json({
+                "type": "interrupt"
+            })
+
+            interruption = websocket.receive_json()
+
+            assert interruption["type"] == "interruption_acknowledged"
+
+            websocket.send_json({
+                "type": "start_streaming"
+            })
+
+            second_started = websocket.receive_json()
+
+            assert second_started["type"] == "generation_started"
+
+            second_generation_id = second_started["generation_id"]
+
+            assert second_generation_id > first_generation_id
+
+            received_chunks = []
+
+            for _ in range(5):
+                message = websocket.receive_json()
+
+                assert message["type"] == "ai_chunk"
+
+                assert message["generation_id"] == second_generation_id
+
+                received_chunks.append(message["content"])
+
+            assert received_chunks == expected_chunks
+
+            completion = websocket.receive_json()
+
+            assert completion == {
+                "type": "stream_complete",
+                "generation_id": second_generation_id
+            }

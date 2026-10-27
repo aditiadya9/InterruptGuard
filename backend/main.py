@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from interruption import InterruptionController
 from task_manager import TaskManager
 from outbound import OutboundMessageSender
+from streaming import stream_ai_response
 import anyio
 
 
@@ -41,6 +42,17 @@ async def health_check():
         "service": "InterruptGuard Backend"
     }
 
+async def simulated_streaming_ai_response(
+    controller,
+    generation_id,
+    sender
+):
+    await stream_ai_response(
+        controller,
+        generation_id,
+        sender
+    )
+
 async def simulated_ai_response(controller, generation_id, sender):
     print(f"AI generation {generation_id} started processing...")
 
@@ -72,7 +84,6 @@ async def simulated_ai_response(controller, generation_id, sender):
         print(f"AI generation {generation_id} cancelled.")
         raise
 
-
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
 
@@ -89,7 +100,6 @@ async def websocket_endpoint(websocket: WebSocket):
         controller
     )
     
-    
     async def send_message(payload):
         
         await sender.send_message(payload)
@@ -100,8 +110,6 @@ async def websocket_endpoint(websocket: WebSocket):
             generation_id,
             payload
         )
-
-
 
     async def notify_generation_completion(generation_id):
         
@@ -130,6 +138,35 @@ async def websocket_endpoint(websocket: WebSocket):
                 data = json.loads(message)
             except json.JSONDecodeError:
                 data = None
+
+            if isinstance(data, dict) and data.get("type") == "start_streaming":
+
+                if (
+                    manager.active_task is not None
+                    and not manager.active_task.done()
+                ):
+                    await send_message({
+                        "type": "error",
+                        "content": "An AI generation is already running."
+                    })
+                    continue
+
+                generation_id = await controller.start_generation()
+
+                manager.start_task(
+                    simulated_streaming_ai_response(
+                        controller,
+                        generation_id,
+                        sender
+                    )
+                )
+
+                await send_message({
+                    "type": "generation_started",
+                    "generation_id": generation_id
+                })
+
+                continue
 
             if isinstance(data, dict) and data.get("type") == "start_generation":
 

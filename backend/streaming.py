@@ -15,23 +15,6 @@ async def simulated_response_stream():
 
 async def stream_ai_response(controller, generation_id, sender):
     async for chunk in simulated_response_stream():
-        if not await controller.is_current(generation_id):
-            return
-
-        sent = await sender.send_if_generation_current(
-            generation_id,
-            {
-                "type": "ai_chunk",
-                "generation_id": generation_id,
-                "content": chunk
-            }
-        )
-
-        if not sent:
-            return
-
-async def stream_ai_response(controller, generation_id, sender):
-    async for chunk in simulated_response_stream():
         if not await controller.is_valid(generation_id):
             return
 
@@ -46,3 +29,15 @@ async def stream_ai_response(controller, generation_id, sender):
 
         if not sent:
             return
+
+    if not await controller.is_valid(generation_id):
+        return
+
+    await sender.send_if_generation_current(
+        generation_id,
+        {
+            "type": "stream_complete",
+            "generation_id": generation_id
+        }
+    )
+
