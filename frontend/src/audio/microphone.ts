@@ -16,7 +16,11 @@ export class MicrophoneController {
     const currentRequestId = ++this.requestId;
 
     const request = navigator.mediaDevices.getUserMedia({
-      audio: true,
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
       video: false
     }).then((stream) => {
       if (currentRequestId !== this.requestId) {

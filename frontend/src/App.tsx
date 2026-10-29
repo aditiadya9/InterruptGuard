@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { MicrophoneController } from "./audio/microphone";
+import { AudioLevelController } from "./audio/audioLevel";
+import { VoiceActivityDetector, type VoiceActivityState } from "./audio/voiceActivity";
+import { AudioPlaybackController } from "./audio/playback";
 import "./App.css";
 
 type IncomingWebSocketMessage = {
   type: string;
   generation_id?: number;
   content?: string;
+  audio_url?: string;
 };
 
 
@@ -24,11 +28,20 @@ function App() {
   const socketRef = useRef<WebSocket | null>(null);
   const activeGenerationRef = useRef<number | null>(null);
   const streamCommandRef = useRef<StreamCommand>("idle");
+  const pendingSpeechInterruptRef = useRef(false);
 
   const [microphoneStatus, setMicrophoneStatus] = useState("Inactive");
   const [microphoneError, setMicrophoneError] = useState("");
   const microphoneRef = useRef<MicrophoneController | null>(null);
   const microphoneRequestRef = useRef(0);
+
+  const [audioLevel, setAudioLevel] = useState(0);
+  const audioLevelRef = useRef<AudioLevelController | null>(null);
+  const audioFrameRef = useRef<number | null>(null);
+
+  const [voiceActivity, setVoiceActivity] = useState<VoiceActivityState>("silence");
+  const voiceActivityRef = useRef(new VoiceActivityDetector());
+  const playbackRef = useRef(new AudioPlaybackController());
 
   useEffect(() => {
     fetch("http://127.0.0.1:8000/health")
@@ -50,7 +63,7 @@ function App() {
       setSocketStatus("Connected");
       console.log("WebSocket connected");
     };
-    
+
     socket.onmessage = (event) => {
       if (socketRef.current !== socket) {
         return;
@@ -99,7 +112,16 @@ function App() {
 
         data.content = parsed.content;
       }
-      
+
+      if ("audio_url" in parsed) {
+        if (typeof parsed.audio_url !== "string") {
+          console.error("Received an invalid audio URL.");
+          return;
+        }
+
+        data.audio_url = parsed.audio_url;
+      }
+
       if (data.type === "generation_started") {
         if (streamCommandRef.current !== "starting") {
           return;
@@ -112,6 +134,11 @@ function App() {
 
         streamCommandRef.current = "streaming";
         activeGenerationRef.current = data.generation_id;
+        if (pendingSpeechInterruptRef.current) {
+          pendingSpeechInterruptRef.current = false;
+          interruptStreaming();
+          return;
+        }
 
         setActiveGenerationId(data.generation_id);
         setStreamedResponse("");
@@ -121,7 +148,29 @@ function App() {
 
         return;
       }
-      
+
+      if (data.type === "audio_response") {
+        if (
+          streamCommandRef.current !== "streaming" ||
+          data.generation_id !== activeGenerationRef.current
+        ) {
+          return;
+        }
+
+        if (typeof data.audio_url !== "string" || !data.audio_url.trim()) {
+          console.error("Received an audio response without a valid audio URL.");
+          return;
+        }
+
+        const audio = new Audio(data.audio_url);
+
+        void playbackRef.current.play(audio).catch((error: unknown) => {
+          console.error("Audio playback failed:", error);
+        });
+
+        return;
+      }
+
       if (data.type === "ai_chunk") {
         if (
           streamCommandRef.current !== "streaming" ||
@@ -141,7 +190,7 @@ function App() {
         return;
       }
 
-      
+
       if (data.type === "stream_complete") {
         if (
           streamCommandRef.current !== "streaming" ||
@@ -202,6 +251,7 @@ function App() {
 
       activeGenerationRef.current = null;
       streamCommandRef.current = "idle";
+      pendingSpeechInterruptRef.current = false;
 
       setActiveGenerationId(null);
       setSocketStatus("Disconnected");
@@ -217,6 +267,7 @@ function App() {
 
       activeGenerationRef.current = null;
       streamCommandRef.current = "idle";
+      pendingSpeechInterruptRef.current = false;
 
       setActiveGenerationId(null);
       setSocketStatus("Error");
@@ -227,18 +278,29 @@ function App() {
       if (socketRef.current === socket) {
         socketRef.current = null;
       }
-
+      pendingSpeechInterruptRef.current = false;
       socket.close();
     };
   }, []);
-  
+
+
   useEffect(() => {
     return () => {
       microphoneRequestRef.current++;
+
+      if (audioFrameRef.current !== null) {
+        cancelAnimationFrame(audioFrameRef.current);
+        audioFrameRef.current = null;
+      }
+
+      audioLevelRef.current?.stop();
+      audioLevelRef.current = null;
+      voiceActivityRef.current.reset();
       microphoneRef.current?.stop();
       microphoneRef.current = null;
     };
   }, []);
+
 
   function sendMessage() {
     const socket = socketRef.current;
@@ -262,6 +324,7 @@ function App() {
 
     streamCommandRef.current = "starting";
     activeGenerationRef.current = null;
+    pendingSpeechInterruptRef.current = false;
 
     setActiveGenerationId(null);
     setStreamError("");
@@ -286,6 +349,7 @@ function App() {
     }
 
     streamCommandRef.current = "interrupting";
+    playbackRef.current.stop();
     activeGenerationRef.current = null;
 
     setActiveGenerationId(null);
@@ -297,7 +361,60 @@ function App() {
       })
     );
   }
-  
+
+  function stopAudioMeasurement() {
+    if (audioFrameRef.current !== null) {
+      cancelAnimationFrame(audioFrameRef.current);
+      audioFrameRef.current = null;
+    }
+
+    audioLevelRef.current?.stop();
+    audioLevelRef.current = null;
+
+    voiceActivityRef.current.reset();
+
+    setAudioLevel(0);
+    setVoiceActivity("silence");
+  }
+
+  function handleSpeechStart() {
+    if (streamCommandRef.current === "starting") {
+      pendingSpeechInterruptRef.current = true;
+      return;
+    }
+    interruptStreaming();
+  }
+
+  function startAudioMeasurement(stream: MediaStream) {
+    stopAudioMeasurement();
+
+    const controller = new AudioLevelController();
+
+    controller.start(stream);
+    audioLevelRef.current = controller;
+
+    function updateAudioLevel() {
+      if (audioLevelRef.current !== controller) {
+        return;
+      }
+
+      const level = controller.getLevel();
+      const activity = voiceActivityRef.current.update(level);
+      const speechStarted = voiceActivityRef.current.hasSpeechStarted();
+
+      if (speechStarted) {
+        handleSpeechStart();
+      }
+
+      setAudioLevel(level);
+      setVoiceActivity(activity);
+
+      audioFrameRef.current = requestAnimationFrame(updateAudioLevel);
+    }
+
+    audioFrameRef.current = requestAnimationFrame(updateAudioLevel);
+  }
+
   async function startMicrophone() {
     if (
       microphoneStatus === "Active" ||
@@ -317,13 +434,15 @@ function App() {
     setMicrophoneError("");
 
     try {
-      await controller.start();
+      const stream = await controller.start();
 
       if (requestId !== microphoneRequestRef.current) {
         return;
       }
 
+      startAudioMeasurement(stream);
       setMicrophoneStatus("Active");
+
     } catch (error) {
       if (requestId !== microphoneRequestRef.current) {
         return;
@@ -342,6 +461,7 @@ function App() {
   function stopMicrophone() {
     microphoneRequestRef.current++;
 
+    stopAudioMeasurement();
     microphoneRef.current?.stop();
 
     setMicrophoneStatus("Inactive");
@@ -380,7 +500,7 @@ function App() {
       default:
         return "Waiting for streaming activity.";
     }
-  } 
+  }
 
   return (
     <main style={{ padding: "40px", fontFamily: "Arial" }}>
@@ -421,13 +541,29 @@ function App() {
       <p>
         Backend Response: <strong>{receivedMessage}</strong>
       </p>
-    
+
       <hr />
-      
+
       <h2>Microphone Control</h2>
 
       <p>
         Microphone Status: <strong>{microphoneStatus}</strong>
+      </p>
+
+      <div>
+        <p>
+          Audio Level: {Math.round(audioLevel * 100)}%
+        </p>
+
+        <progress
+          aria-label="Microphone audio level"
+          value={audioLevel}
+          max={1}
+        />
+      </div>
+
+      <p aria-live="polite">
+        Voice Activity: {voiceActivity === "speech" ? "Speech Detected" : "Silence"}
       </p>
 
       <button
@@ -485,11 +621,11 @@ function App() {
       <p>
         Stream Status: <strong>{streamStatus}</strong>
       </p>
-      
+
       <p aria-live="polite">
         {getStreamStatusDescription()}
       </p>
-      
+
       {streamStatus === "Interrupting" && (
         <p role="status">
           Interruption request sent. Waiting for backend acknowledgment...
@@ -511,7 +647,7 @@ function App() {
       <p>
         Generation ID: <strong>{activeGenerationId ?? "None"}</strong>
       </p>
-      
+
       <p>
         Chunks Received: <strong>{receivedChunkCount} / 5</strong>
       </p>

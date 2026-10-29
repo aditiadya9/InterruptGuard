@@ -1,4 +1,3 @@
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MicrophoneController } from "../audio/microphone";
 
@@ -43,11 +42,15 @@ describe("MicrophoneController", () => {
     vi.clearAllMocks();
   });
 
-  it("starts the microphone with audio enabled and video disabled", async () => {
+  it("starts the microphone with echo cancellation and audio processing enabled", async () => {
     const stream = await controller.start();
 
     expect(getUserMediaMock).toHaveBeenCalledExactlyOnceWith({
-      audio: true,
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
       video: false
     });
 
