@@ -42,7 +42,7 @@ This problem is particularly relevant to:
 
 *The complete interruption and recovery workflow is an ongoing development goal; individual components and their integration are being developed and tested.*
 
-## 🛠️ Technology Stack
+## Technology Stack
 
 | Component | Technologies |
 |---|---|
@@ -55,7 +55,7 @@ This problem is particularly relevant to:
 | Text-to-Speech | Piper TTS |
 | Database | SQLite |
 
-## 🚧 Development Status
+## Development Status
 
 **Project status: Ongoing / Under Development**
 
@@ -80,7 +80,7 @@ Some of the key technical challenges this project aims to explore include:
 - Performance benchmarking for interruption response time.
 - Application of the system to interactive agents, coaching, simulations and games.
 
-## 👩‍💻 About the Developer
+## About the Developer
 
 **Aditi Adya**
 
