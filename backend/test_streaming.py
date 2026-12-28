@@ -2,6 +2,11 @@ import asyncio
 import pytest
 from streaming import simulated_response_stream
 
+@pytest.fixture(autouse=True)
+def disable_speech_generation(monkeypatch):
+    import main
+    monkeypatch.setattr(main, "get_speech_generator", lambda: None)
+
 @pytest.mark.asyncio
 async def test_simulated_response_stream_produces_ordered_chunks():
     received_chunks = []
@@ -557,4 +562,142 @@ async def test_stream_completion_respects_outbound_rejection():
     assert not any(
         message["type"] == "stream_complete"
         for message in sender.delivered
+    )
+
+@pytest.mark.asyncio
+async def test_stream_ai_response_sends_audio_before_completion():
+    from interruption import InterruptionController
+    from streaming import stream_ai_response
+
+    controller = InterruptionController()
+
+    class FakeSpeechGenerator:
+        def __init__(self):
+            self.received_text = None
+            self.received_generation_id = None
+
+        async def synthesize(self, text, generation_id):
+            self.received_text = text
+            self.received_generation_id = generation_id
+            return "generation_1_test.wav"
+
+    class RecordingSender:
+        def __init__(self):
+            self.messages = []
+
+        async def send_if_generation_current(
+            self,
+            generation_id,
+            payload
+        ):
+            if not await controller.is_valid(generation_id):
+                return False
+
+            self.messages.append(payload)
+            return True
+
+    speech_generator = FakeSpeechGenerator()
+    sender = RecordingSender()
+
+    generation_id = await controller.start_generation()
+
+    await stream_ai_response(
+        controller,
+        generation_id,
+        sender,
+        speech_generator=speech_generator
+    )
+
+    expected_text = (
+        "Hello! This is a simulated streaming AI response."
+    )
+
+    assert speech_generator.received_text == expected_text
+
+    assert speech_generator.received_generation_id == generation_id
+
+    assert sender.messages[-2] == {
+        "type": "audio_response",
+        "generation_id": generation_id,
+        "audio_url": (
+            "http://127.0.0.1:8000/audio/generation_1_test.wav"
+        )
+    }
+
+    assert sender.messages[-1] == {
+        "type": "stream_complete",
+        "generation_id": generation_id
+    }
+
+
+@pytest.mark.asyncio
+async def test_interrupted_generation_does_not_deliver_audio():
+    from interruption import InterruptionController
+    from streaming import stream_ai_response
+
+    controller = InterruptionController()
+
+    synthesis_started = asyncio.Event()
+    allow_synthesis_to_finish = asyncio.Event()
+
+    class ControlledSpeechGenerator:
+        async def synthesize(self, text, generation_id):
+            synthesis_started.set()
+            await allow_synthesis_to_finish.wait()
+            return "obsolete_audio.wav"
+
+    class RecordingSender:
+        def __init__(self):
+            self.messages = []
+
+        async def send_if_generation_current(
+            self,
+            generation_id,
+            payload
+        ):
+            if not await controller.is_valid(generation_id):
+                return False
+
+            self.messages.append(payload)
+            return True
+
+    sender = RecordingSender()
+    speech_generator = ControlledSpeechGenerator()
+
+    generation_id = await controller.start_generation()
+
+    worker = asyncio.create_task(
+        stream_ai_response(
+            controller,
+            generation_id,
+            sender,
+            speech_generator=speech_generator
+        )
+    )
+
+    try:
+        await asyncio.wait_for(
+            synthesis_started.wait(),
+            timeout=5
+        )
+
+        # Interrupt while speech synthesis is still running.
+        await controller.interrupt()
+
+    finally:
+        allow_synthesis_to_finish.set()
+
+        await asyncio.wait_for(
+            worker,
+            timeout=5
+        )
+
+    assert not any(
+        message["type"] == "audio_response"
+        for message in sender.messages
+    )
+
+    assert not any(
+        message["type"] == "stream_complete"
+        for message in sender.messages
     )

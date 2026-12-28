@@ -489,4 +489,82 @@ describe("AudioPlaybackController", () => {
     expect(firstAudio.pause).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores a delayed ended event from an obsolete audio session", async () => {
+    const controller = new AudioPlaybackController();
+
+    let firstEndedHandler: (() => void) | undefined;
+
+    const firstAudio = {
+      paused: false,
+      currentTime: 5,
+      play: vi.fn().mockResolvedValue(undefined),
+      pause: vi.fn(),
+      addEventListener: vi.fn(
+        (event: string, listener: () => void) => {
+          if (event === "ended") {
+            firstEndedHandler = listener;
+          }
+        }
+      ),
+      removeEventListener: vi.fn()
+    } as unknown as HTMLAudioElement;
+
+    const secondAudio = {
+      paused: false,
+      currentTime: 2,
+      play: vi.fn().mockResolvedValue(undefined),
+      pause: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    } as unknown as HTMLAudioElement;
+
+    await controller.play(firstAudio);
+
+    expect(controller.isPlaying()).toBe(true);
+    expect(firstEndedHandler).toBeDefined();
+
+    await controller.play(secondAudio);
+
+    expect(firstAudio.pause).toHaveBeenCalledTimes(1);
+    expect(secondAudio.play).toHaveBeenCalledTimes(1);
+    expect(controller.isPlaying()).toBe(true);
+
+    // Simulate an old ended event arriving after replacement.
+    firstEndedHandler?.();
+
+    expect(controller.isPlaying()).toBe(true);
+    expect(secondAudio.pause).not.toHaveBeenCalled();
+    expect(secondAudio.currentTime).toBe(2);
+  });
+
+  it("clears the active audio reference when playback ends naturally", async () => {
+    const controller = new AudioPlaybackController();
+
+    let endedHandler: (() => void) | undefined;
+
+    const audio = {
+      paused: false,
+      currentTime: 10,
+      play: vi.fn().mockResolvedValue(undefined),
+      pause: vi.fn(),
+      addEventListener: vi.fn(
+        (event: string, listener: () => void) => {
+          if (event === "ended") {
+            endedHandler = listener;
+          }
+        }
+      )
+    } as unknown as HTMLAudioElement;
+
+    await controller.play(audio);
+
+    expect(controller.isPlaying()).toBe(true);
+    expect(endedHandler).toBeDefined();
+
+    endedHandler?.();
+
+    expect(controller.isPlaying()).toBe(false);
+    expect(audio.pause).not.toHaveBeenCalled();
+  });
+
 });

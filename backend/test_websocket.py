@@ -5,6 +5,11 @@ from main import app
 from unittest.mock import patch
 import pytest
 
+@pytest.fixture(autouse=True)
+def disable_speech_generation(monkeypatch):
+    import main
+    monkeypatch.setattr(main, "get_speech_generator", lambda: None)
+
 def test_websocket_interruption_and_recovery():
     
     with TestClient(app) as client:

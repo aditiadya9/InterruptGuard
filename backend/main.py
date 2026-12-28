@@ -1,5 +1,8 @@
 import asyncio
 import json
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from speech import WindowsSpeechGenerator
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from interruption import InterruptionController
@@ -14,6 +17,26 @@ app = FastAPI(
     description="Real-Time Speech Interruption and Recovery System",
     version="0.1.0"
 )
+
+AUDIO_DIR = Path(__file__).resolve().parent / "generated_audio"
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+
+app.mount(
+    "/audio",
+    StaticFiles(directory=str(AUDIO_DIR)),
+    name="audio"
+)
+
+speech_generator = None
+
+
+def get_speech_generator():
+    global speech_generator
+
+    if speech_generator is None:
+        speech_generator = WindowsSpeechGenerator()
+
+    return speech_generator
 
 app.add_middleware(
     CORSMiddleware,
@@ -47,11 +70,45 @@ async def simulated_streaming_ai_response(
     generation_id,
     sender
 ):
-    await stream_ai_response(
-        controller,
-        generation_id,
-        sender
-    )
+    try:
+        print(
+            f"Streaming AI generation {generation_id} started."
+        )
+
+        await stream_ai_response(
+            controller,
+            generation_id,
+            sender,
+            speech_generator=get_speech_generator()
+        )
+
+        print(
+            f"Streaming AI generation {generation_id} finished."
+        )
+
+    except asyncio.CancelledError:
+        print(
+            f"Streaming AI generation {generation_id} cancelled."
+        )
+        raise
+
+    except Exception as exc:
+        import traceback
+
+        print(
+            f"ERROR in streaming AI generation {generation_id}: {exc}"
+        )
+        traceback.print_exc()
+
+        await sender.send_if_generation_current(
+            generation_id,
+            {
+                "type": "error",
+                "content": (
+                    f"Streaming failed: {type(exc).__name__}: {exc}"
+                )
+            }
+        )
 
 async def simulated_ai_response(controller, generation_id, sender):
     print(f"AI generation {generation_id} started processing...")
@@ -93,7 +150,6 @@ async def websocket_endpoint(websocket: WebSocket):
     manager = TaskManager()
     
     completion_tasks = set()
-    manager = TaskManager()
     
     sender = OutboundMessageSender(
         websocket,

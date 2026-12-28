@@ -29,6 +29,8 @@ function App() {
   const activeGenerationRef = useRef<number | null>(null);
   const streamCommandRef = useRef<StreamCommand>("idle");
   const pendingSpeechInterruptRef = useRef(false);
+  const backendGenerationCompleteRef = useRef(false);
+  const audioPlaybackPendingRef = useRef(false);
 
   const [microphoneStatus, setMicrophoneStatus] = useState("Inactive");
   const [microphoneError, setMicrophoneError] = useState("");
@@ -43,6 +45,23 @@ function App() {
   const voiceActivityRef = useRef(new VoiceActivityDetector());
   const playbackRef = useRef(new AudioPlaybackController());
 
+  function completeGenerationIfReady() {
+    if (
+      !backendGenerationCompleteRef.current ||
+      audioPlaybackPendingRef.current ||
+      streamCommandRef.current !== "streaming"
+    ) {
+      return;
+    }
+
+    streamCommandRef.current = "idle";
+    activeGenerationRef.current = null;
+    backendGenerationCompleteRef.current = false;
+    audioPlaybackPendingRef.current = false;
+
+    setActiveGenerationId(null);
+    setStreamStatus("Completed");
+  }
   useEffect(() => {
     fetch("http://127.0.0.1:8000/health")
       .then((response) => response.json())
@@ -134,6 +153,8 @@ function App() {
 
         streamCommandRef.current = "streaming";
         activeGenerationRef.current = data.generation_id;
+        backendGenerationCompleteRef.current = false;
+        audioPlaybackPendingRef.current = false;
         if (pendingSpeechInterruptRef.current) {
           pendingSpeechInterruptRef.current = false;
           interruptStreaming();
@@ -164,8 +185,29 @@ function App() {
 
         const audio = new Audio(data.audio_url);
 
-        void playbackRef.current.play(audio).catch((error: unknown) => {
+        audioPlaybackPendingRef.current = true;
+
+        void playbackRef.current.play(audio, () => {
+          if (
+            activeGenerationRef.current !== data.generation_id ||
+            streamCommandRef.current !== "streaming"
+          ) {
+            return;
+          }
+
+          audioPlaybackPendingRef.current = false;
+          completeGenerationIfReady();
+        }).catch((error: unknown) => {
           console.error("Audio playback failed:", error);
+
+          if (
+            activeGenerationRef.current !== data.generation_id ||
+            streamCommandRef.current !== "streaming"
+          ) {
+            return;
+          }
+          audioPlaybackPendingRef.current = false;
+          completeGenerationIfReady();
         });
 
         return;
@@ -190,7 +232,6 @@ function App() {
         return;
       }
 
-
       if (data.type === "stream_complete") {
         if (
           streamCommandRef.current !== "streaming" ||
@@ -199,13 +240,12 @@ function App() {
           return;
         }
 
-        streamCommandRef.current = "idle";
+        backendGenerationCompleteRef.current = true;
 
-        setStreamStatus("Completed");
+        completeGenerationIfReady();
 
         return;
       }
-
 
       if (data.type === "interruption_acknowledged") {
         if (streamCommandRef.current !== "interrupting") {
@@ -252,6 +292,9 @@ function App() {
       activeGenerationRef.current = null;
       streamCommandRef.current = "idle";
       pendingSpeechInterruptRef.current = false;
+      backendGenerationCompleteRef.current = false;
+      audioPlaybackPendingRef.current = false;
+      playbackRef.current.stop();
 
       setActiveGenerationId(null);
       setSocketStatus("Disconnected");
@@ -268,6 +311,9 @@ function App() {
       activeGenerationRef.current = null;
       streamCommandRef.current = "idle";
       pendingSpeechInterruptRef.current = false;
+      backendGenerationCompleteRef.current = false;
+      audioPlaybackPendingRef.current = false;
+      playbackRef.current.stop();
 
       setActiveGenerationId(null);
       setSocketStatus("Error");
@@ -279,6 +325,9 @@ function App() {
         socketRef.current = null;
       }
       pendingSpeechInterruptRef.current = false;
+      playbackRef.current.stop();
+      backendGenerationCompleteRef.current = false;
+      audioPlaybackPendingRef.current = false;
       socket.close();
     };
   }, []);
@@ -325,6 +374,8 @@ function App() {
     streamCommandRef.current = "starting";
     activeGenerationRef.current = null;
     pendingSpeechInterruptRef.current = false;
+    backendGenerationCompleteRef.current = false;
+    audioPlaybackPendingRef.current = false;
 
     setActiveGenerationId(null);
     setStreamError("");
@@ -351,6 +402,8 @@ function App() {
     streamCommandRef.current = "interrupting";
     playbackRef.current.stop();
     activeGenerationRef.current = null;
+    backendGenerationCompleteRef.current = false;
+    audioPlaybackPendingRef.current = false;
 
     setActiveGenerationId(null);
     setStreamStatus("Interrupting");
