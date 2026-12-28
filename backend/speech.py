@@ -113,8 +113,14 @@ finally {{
             return filename
 
         except asyncio.CancelledError:
-            if process is not None and process.poll() is None:
-                process.terminate()
+            async def cleanup_process():
+                if process is None or process.poll() is not None:
+                    return
+
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
 
                 if communication_task is not None:
                     try:
@@ -123,9 +129,22 @@ finally {{
                             timeout=2
                         )
                     except asyncio.TimeoutError:
-                        process.kill()
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+
                         await asyncio.shield(communication_task)
 
+            cleanup_task = asyncio.create_task(cleanup_process())
+
+            while not cleanup_task.done():
+                try:
+                    await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    continue
+
+            await cleanup_task
             output_path.unlink(missing_ok=True)
             raise
 
