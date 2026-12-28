@@ -440,6 +440,7 @@ function App() {
 
   function startAudioMeasurement(stream: MediaStream) {
     stopAudioMeasurement();
+    voiceActivityRef.current.startCalibration(300);
 
     const controller = new AudioLevelController();
 

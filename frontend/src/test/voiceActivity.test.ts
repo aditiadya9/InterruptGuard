@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { VoiceActivityDetector } from "../audio/voiceActivity";
 
 describe("VoiceActivityDetector", () => {
@@ -232,6 +232,83 @@ describe("VoiceActivityDetector", () => {
     expect(detector.hasSpeechStarted()).toBe(false);
 
     detector.update(0.1);
+    expect(detector.hasSpeechStarted()).toBe(false);
+  });
+
+  it("enters calibration mode when requested", () => {
+    const detector = new VoiceActivityDetector();
+
+    detector.startCalibration(300);
+
+    expect(detector.isCalibrating()).toBe(true);
+    expect(detector.getState()).toBe("silence");
+  });
+
+  it("does not detect speech during calibration", () => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+
+    const detector = new VoiceActivityDetector();
+
+    detector.startCalibration(300);
+
+    expect(detector.update(0.2)).toBe("silence");
+    expect(detector.hasSpeechStarted()).toBe(false);
+    expect(detector.isCalibrating()).toBe(true);
+
+    vi.restoreAllMocks();
+  });
+
+  it("rejects invalid calibration durations", () => {
+    const detector = new VoiceActivityDetector();
+
+    expect(() => detector.startCalibration(0)).toThrow();
+    expect(() => detector.startCalibration(-100)).toThrow();
+    expect(() => detector.startCalibration(Number.NaN)).toThrow();
+  });
+
+  it("clears calibration when reset is called", () => {
+    const detector = new VoiceActivityDetector();
+
+    detector.startCalibration(300);
+    detector.reset();
+
+    expect(detector.isCalibrating()).toBe(false);
+  });
+
+  it("does not raise the threshold while detecting sustained speech", () => {
+    const detector = new VoiceActivityDetector();
+
+    detector.update(0.06);
+    detector.update(0.06);
+    detector.update(0.06);
+
+    expect(detector.getState()).toBe("speech");
+    expect(detector.getThreshold()).toBe(0.05);
+  });
+
+  it("detects strong speech during calibration", () => {
+    const detector = new VoiceActivityDetector();
+
+    detector.startCalibration(300);
+
+    detector.update(0.2);
+    detector.update(0.2);
+    detector.update(0.2);
+
+    expect(detector.getState()).toBe("speech");
+    expect(detector.hasSpeechStarted()).toBe(true);
+  });
+
+  it("rejects an isolated loud sample during calibration", () => {
+    const detector = new VoiceActivityDetector();
+
+    detector.startCalibration(300);
+
+    detector.update(0.2);
+    detector.update(0.05);
+    detector.update(0.2);
+
+    expect(detector.getState()).toBe("silence");
     expect(detector.hasSpeechStarted()).toBe(false);
   });
 
