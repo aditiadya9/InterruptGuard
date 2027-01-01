@@ -10,6 +10,10 @@ from task_manager import TaskManager
 from outbound import OutboundMessageSender
 from streaming import stream_ai_response
 import anyio
+import threading
+import numpy as np
+from audio_segmenter import AudioSegmenter
+from transcription import SpeechTranscriber
 
 
 app = FastAPI(
@@ -28,6 +32,14 @@ app.mount(
 )
 
 speech_generator = None
+speech_transcriber = SpeechTranscriber()
+transcription_lock = threading.Lock()
+
+
+def run_transcription(audio_data):
+    with transcription_lock:
+        audio = np.frombuffer(audio_data, dtype="<i2").astype(np.float32) / 32768.0
+        return speech_transcriber.transcribe(audio)
 
 
 def get_speech_generator():
@@ -160,12 +172,42 @@ async def websocket_endpoint(websocket: WebSocket):
         
         await sender.send_message(payload)
 
+    audio_segmenter = AudioSegmenter()
+    transcription_queue = asyncio.Queue(maxsize=3)
+
     async def send_if_generation_current(generation_id, payload):
         
         return await sender.send_if_generation_current(
             generation_id,
             payload
         )
+
+    async def transcription_worker():
+        while True:
+            audio_data = await transcription_queue.get()
+
+            try:
+                result = await asyncio.to_thread(run_transcription, audio_data)
+
+                if result["text"]:
+                    await send_message({
+                        "type": "transcript",
+                        "text": result["text"],
+                        "language": result["language"],
+                        "duration": result["duration"]
+                    })
+
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"Transcription failed: {exc}")
+                await send_message({
+                    "type": "transcription_error",
+                    "content": str(exc)
+                })
+            finally:
+                transcription_queue.task_done()
+
 
     async def notify_generation_completion(generation_id):
         
@@ -181,17 +223,45 @@ async def websocket_endpoint(websocket: WebSocket):
         })
 
 
+    transcription_task = asyncio.create_task(transcription_worker())
+
     print("WebSocket client connected")
 
     try:
         while True:
             
-            message = await websocket.receive_text()
+            message = await websocket.receive()
 
-            print(f"Received from frontend: {message}")
+            if message["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(
+                    code=message.get("code", 1000),
+                    reason=message.get("reason", "")
+                )
+
+            if message.get("bytes") is not None:
+                segment = audio_segmenter.process(message["bytes"])
+
+                if segment is not None:
+                    if transcription_queue.full():
+                        try:
+                            transcription_queue.get_nowait()
+                            transcription_queue.task_done()
+                        except asyncio.QueueEmpty:
+                            pass
+
+                    transcription_queue.put_nowait(segment)
+
+                continue
+
+            message_text = message.get("text")
+
+            if message_text is None:
+                continue
+
+            print(f"Received from frontend: {message_text}")
 
             try:
-                data = json.loads(message)
+                data = json.loads(message_text)
             except json.JSONDecodeError:
                 data = None
 
@@ -297,7 +367,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
             await send_message({
                 "type": "message",
-                "content": f"Backend received: {message}"
+                "content": f"Backend received: {message_text}"
             })
     
     except WebSocketDisconnect:
@@ -305,6 +375,14 @@ async def websocket_endpoint(websocket: WebSocket):
 
     finally:
         with anyio.CancelScope(shield=True):
+            if not transcription_task.done():
+                transcription_task.cancel()
+
+            await asyncio.gather(
+                transcription_task,
+                return_exceptions=True
+            )
+
             pending_completion_tasks = list(completion_tasks)
 
             for task in pending_completion_tasks:

@@ -59,6 +59,20 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", MockWebSocket);
 
   vi.stubGlobal(
+    "AudioWorkletNode",
+    vi.fn(function () {
+      return {
+        port: {
+          onmessage: null,
+          close: vi.fn()
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn()
+      };
+    })
+  );
+
+  vi.stubGlobal(
     "fetch",
     vi.fn().mockResolvedValue({
       json: async () => ({ status: "healthy" })
@@ -1046,14 +1060,44 @@ it("displays live audio levels and resets them when the microphone stops", async
     })
   };
 
+  const mockPcmSource = {
+    connect: vi.fn(),
+    disconnect: vi.fn()
+  };
   const mockSource = {
     connect: vi.fn(),
     disconnect: vi.fn()
   };
 
+  const mockPcmAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
+    createMediaStreamSource: vi.fn(() => mockPcmSource),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
+    close: vi.fn().mockResolvedValue(undefined)
+  };
   const mockAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
     createMediaStreamSource: vi.fn(() => mockSource),
     createAnalyser: vi.fn(() => mockAnalyser),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
     close: vi.fn().mockResolvedValue(undefined)
   };
 
@@ -1066,10 +1110,16 @@ it("displays live audio levels and resets them when the microphone stops", async
 
   const cancelFrameMock = vi.fn();
 
+      let audioContextCall = 0;
+
   vi.stubGlobal(
     "AudioContext",
     vi.fn(function () {
-      return mockAudioContext;
+      audioContextCall++;
+
+      return audioContextCall === 1
+        ? mockPcmAudioContext
+        : mockAudioContext;
     })
   );
 
@@ -1088,7 +1138,13 @@ it("displays live audio levels and resets them when the microphone stops", async
   try {
     render(<App />);
 
-    fireEvent.click(
+
+    const socket = MockWebSocket.instances[0];
+
+    act(() => {
+      socket.open();
+    });
+fireEvent.click(
       screen.getByRole("button", {
         name: "Start Microphone"
       })
@@ -1161,9 +1217,29 @@ it("updates voice activity from live microphone levels and resets it on stop", a
     })
   };
 
+  const mockPcmSource = {
+    connect: vi.fn(),
+    disconnect: vi.fn()
+  };
   const mockSource = {
     connect: vi.fn(),
     disconnect: vi.fn()
+  };
+
+  const mockPcmAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
+    createMediaStreamSource: vi.fn(() => mockPcmSource),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
+    close: vi.fn().mockResolvedValue(undefined)
   };
 
   const mockAudioContext = {
@@ -1182,12 +1258,18 @@ it("updates voice activity from live microphone levels and resets it on stop", a
 
   const cancelFrameMock = vi.fn();
 
-  vi.stubGlobal(
-    "AudioContext",
-    vi.fn(function () {
-      return mockAudioContext;
-    })
-  );
+      let audioContextCall = 0;
+
+      vi.stubGlobal(
+        "AudioContext",
+        vi.fn(function () {
+          audioContextCall++;
+
+          return audioContextCall === 1
+          ? mockPcmAudioContext
+          : mockAudioContext;
+        })
+      );
 
   vi.stubGlobal("requestAnimationFrame", requestFrameMock);
   vi.stubGlobal("cancelAnimationFrame", cancelFrameMock);
@@ -1204,7 +1286,13 @@ it("updates voice activity from live microphone levels and resets it on stop", a
   try {
     render(<App />);
 
-    expect(
+
+    const socket = MockWebSocket.instances[0];
+
+    act(() => {
+      socket.open();
+    });
+expect(
       screen.getByText("Voice Activity: Silence")
     ).toBeInTheDocument();
 
@@ -1345,8 +1433,19 @@ it("interrupts active streaming once when microphone speech is confirmed", async
   };
 
   const mockAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
     createMediaStreamSource: vi.fn(() => mockSource),
     createAnalyser: vi.fn(() => mockAnalyser),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
     close: vi.fn().mockResolvedValue(undefined)
   };
 
@@ -1567,8 +1666,19 @@ it("does not interrupt when microphone speech starts without active streaming", 
   };
 
   const mockAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
     createMediaStreamSource: vi.fn(() => mockSource),
     createAnalyser: vi.fn(() => mockAnalyser),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
     close: vi.fn().mockResolvedValue(undefined)
   };
 
@@ -1697,8 +1807,19 @@ it("does not interrupt when microphone speech starts while generation is startin
   };
 
   const mockAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
     createMediaStreamSource: vi.fn(() => mockSource),
     createAnalyser: vi.fn(() => mockAnalyser),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
     close: vi.fn().mockResolvedValue(undefined)
   };
 
@@ -1843,8 +1964,19 @@ it("interrupts a pending generation when speech was confirmed before generation 
   };
 
   const mockAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
     createMediaStreamSource: vi.fn(() => mockSource),
     createAnalyser: vi.fn(() => mockAnalyser),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
     close: vi.fn().mockResolvedValue(undefined)
   };
 
@@ -2028,8 +2160,19 @@ it("clears a pending speech interruption before starting a new generation", asyn
   };
 
   const mockAudioContext = {
+    audioWorklet: {
+      addModule: vi.fn().mockResolvedValue(undefined)
+    },
+    state: "running",
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
     createMediaStreamSource: vi.fn(() => mockSource),
     createAnalyser: vi.fn(() => mockAnalyser),
+    createGain: vi.fn(() => ({
+      gain: { value: 1 },
+      connect: vi.fn(),
+      disconnect: vi.fn()
+    })),
     close: vi.fn().mockResolvedValue(undefined)
   };
 

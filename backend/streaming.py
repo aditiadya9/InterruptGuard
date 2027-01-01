@@ -1,6 +1,4 @@
-
 import asyncio
-
 
 async def simulated_response_stream():
     chunks = [

@@ -3,6 +3,8 @@ import { MicrophoneController } from "./audio/microphone";
 import { AudioLevelController } from "./audio/audioLevel";
 import { VoiceActivityDetector, type VoiceActivityState } from "./audio/voiceActivity";
 import { AudioPlaybackController } from "./audio/playback";
+import { PCMRecorder } from "./audio/pcmRecorder";
+import { SileroVoiceActivityDetector } from "./audio/sileroVoiceActivity";
 import "./App.css";
 
 type IncomingWebSocketMessage = {
@@ -10,6 +12,9 @@ type IncomingWebSocketMessage = {
   generation_id?: number;
   content?: string;
   audio_url?: string;
+  text?: string;
+  language?: string;
+  duration?: number;
 };
 
 
@@ -21,6 +26,7 @@ function App() {
   const [message, setMessage] = useState("");
   const [receivedMessage, setReceivedMessage] = useState("");
   const [streamedResponse, setStreamedResponse] = useState("");
+  const [transcript, setTranscript] = useState("");
   const [streamStatus, setStreamStatus] = useState("Idle");
   const [activeGenerationId, setActiveGenerationId] = useState<number | null>(null);
   const [streamError, setStreamError] = useState("");
@@ -31,10 +37,12 @@ function App() {
   const pendingSpeechInterruptRef = useRef(false);
   const backendGenerationCompleteRef = useRef(false);
   const audioPlaybackPendingRef = useRef(false);
+  const speechDetectionAtRef = useRef<number | null>(null);
 
   const [microphoneStatus, setMicrophoneStatus] = useState("Inactive");
   const [microphoneError, setMicrophoneError] = useState("");
   const microphoneRef = useRef<MicrophoneController | null>(null);
+  const pcmRecorderRef = useRef<PCMRecorder | null>(null);
   const microphoneRequestRef = useRef(0);
 
   const [audioLevel, setAudioLevel] = useState(0);
@@ -43,6 +51,8 @@ function App() {
 
   const [voiceActivity, setVoiceActivity] = useState<VoiceActivityState>("silence");
   const voiceActivityRef = useRef(new VoiceActivityDetector());
+  const sileroRef = useRef(new SileroVoiceActivityDetector());
+  const sileroActiveRef = useRef(false);
   const playbackRef = useRef(new AudioPlaybackController());
 
   function completeGenerationIfReady() {
@@ -139,6 +149,54 @@ function App() {
         }
 
         data.audio_url = parsed.audio_url;
+      }
+
+      if ("text" in parsed) {
+        if (typeof parsed.text !== "string") {
+          console.error("Received an invalid transcript.");
+          return;
+        }
+
+        data.text = parsed.text;
+      }
+
+      if ("language" in parsed) {
+        if (typeof parsed.language !== "string") {
+          console.error("Received an invalid transcript language.");
+          return;
+        }
+
+        data.language = parsed.language;
+      }
+
+      if ("duration" in parsed) {
+        if (typeof parsed.duration !== "number" || !Number.isFinite(parsed.duration)) {
+          console.error("Received an invalid transcript duration.");
+          return;
+        }
+
+        data.duration = parsed.duration;
+      }
+
+      if (data.type === "transcript") {
+        if (typeof data.text !== "string") {
+          console.error("Received a transcript without text.");
+          return;
+        }
+
+        setTranscript((previous) =>
+          previous ? `${previous} ${data.text}` : data.text ?? ""
+        );
+
+        return;
+      }
+
+      if (data.type === "transcription_error") {
+        setStreamError(
+          data.content ?? "Speech transcription failed."
+        );
+
+        return;
       }
 
       if (data.type === "generation_started") {
@@ -294,7 +352,15 @@ function App() {
       pendingSpeechInterruptRef.current = false;
       backendGenerationCompleteRef.current = false;
       audioPlaybackPendingRef.current = false;
-      playbackRef.current.stop();
+  playbackRef.current.stop();
+
+      pcmRecorderRef.current?.stop();
+      microphoneRef.current?.stop();
+      stopAudioMeasurement();
+      void sileroRef.current.stop();
+      sileroActiveRef.current = false;
+      setMicrophoneStatus("Inactive");
+      setMicrophoneError("");
 
       setActiveGenerationId(null);
       setSocketStatus("Disconnected");
@@ -313,7 +379,15 @@ function App() {
       pendingSpeechInterruptRef.current = false;
       backendGenerationCompleteRef.current = false;
       audioPlaybackPendingRef.current = false;
-      playbackRef.current.stop();
+  playbackRef.current.stop();
+
+      pcmRecorderRef.current?.stop();
+      microphoneRef.current?.stop();
+      stopAudioMeasurement();
+      void sileroRef.current.stop();
+      sileroActiveRef.current = false;
+      setMicrophoneStatus("Inactive");
+      setMicrophoneError("");
 
       setActiveGenerationId(null);
       setSocketStatus("Error");
@@ -325,9 +399,12 @@ function App() {
         socketRef.current = null;
       }
       pendingSpeechInterruptRef.current = false;
-      playbackRef.current.stop();
+  playbackRef.current.stop();
       backendGenerationCompleteRef.current = false;
       audioPlaybackPendingRef.current = false;
+      microphoneRequestRef.current++;
+      pcmRecorderRef.current?.stop();
+      microphoneRef.current?.stop();
       socket.close();
     };
   }, []);
@@ -345,8 +422,15 @@ function App() {
       audioLevelRef.current?.stop();
       audioLevelRef.current = null;
       voiceActivityRef.current.reset();
-      microphoneRef.current?.stop();
-      microphoneRef.current = null;
+      sileroActiveRef.current = false;
+
+
+      pcmRecorderRef.current?.stop();
+
+      void sileroRef.current.stop().finally(() => {
+        microphoneRef.current?.stop();
+        microphoneRef.current = null;
+      });
     };
   }, []);
 
@@ -400,6 +484,12 @@ function App() {
     }
 
     streamCommandRef.current = "interrupting";
+    if (speechDetectionAtRef.current !== null) {
+      const detectionLatency = performance.now() - speechDetectionAtRef.current;
+      console.info(`Speech detection to playback stop: ${detectionLatency.toFixed(2)} ms`);
+      speechDetectionAtRef.current = null;
+    }
+
     playbackRef.current.stop();
     activeGenerationRef.current = null;
     backendGenerationCompleteRef.current = false;
@@ -435,12 +525,23 @@ function App() {
       pendingSpeechInterruptRef.current = true;
       return;
     }
+    speechDetectionAtRef.current = performance.now();
     interruptStreaming();
   }
 
   function startAudioMeasurement(stream: MediaStream) {
     stopAudioMeasurement();
     voiceActivityRef.current.startCalibration(300);
+    sileroActiveRef.current = false;
+
+    void sileroRef.current.start(stream, handleSpeechStart)
+      .then(() => {
+        sileroActiveRef.current = true;
+      })
+      .catch((error) => {
+        sileroActiveRef.current = false;
+        console.error("Silero VAD initialization failed:", error);
+      });
 
     const controller = new AudioLevelController();
 
@@ -456,7 +557,7 @@ function App() {
       const activity = voiceActivityRef.current.update(level);
       const speechStarted = voiceActivityRef.current.hasSpeechStarted();
 
-      if (speechStarted) {
+      if (speechStarted && !sileroActiveRef.current) {
         handleSpeechStart();
       }
 
@@ -494,6 +595,24 @@ function App() {
         return;
       }
 
+      const socket = socketRef.current;
+
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        controller.stop();
+        throw new Error("WebSocket is not connected. Please wait and try again.");
+      }
+
+      if (!pcmRecorderRef.current) {
+        pcmRecorderRef.current = new PCMRecorder();
+      }
+
+      await pcmRecorderRef.current.start(stream, socket);
+
+      if (requestId !== microphoneRequestRef.current) {
+        pcmRecorderRef.current.stop();
+        return;
+      }
+
       startAudioMeasurement(stream);
       setMicrophoneStatus("Active");
 
@@ -501,6 +620,9 @@ function App() {
       if (requestId !== microphoneRequestRef.current) {
         return;
       }
+
+      pcmRecorderRef.current?.stop();
+      controller.stop();
 
       setMicrophoneStatus("Error");
 
@@ -515,8 +637,15 @@ function App() {
   function stopMicrophone() {
     microphoneRequestRef.current++;
 
+
+    pcmRecorderRef.current?.stop();
     stopAudioMeasurement();
+    void sileroRef.current.stop().catch((error) => {
+      console.error("Silero VAD cleanup failed:", error);
+    });
+
     microphoneRef.current?.stop();
+    sileroActiveRef.current = false;
 
     setMicrophoneStatus("Inactive");
     setMicrophoneError("");
@@ -645,6 +774,18 @@ function App() {
       {microphoneError && (
         <p role="alert">{microphoneError}</p>
       )}
+
+      <h3>Live Speech Transcript</h3>
+      <p aria-live="polite">
+        {transcript || "Your recognized speech will appear here."}
+      </p>
+
+      <button
+        onClick={() => setTranscript("")}
+        disabled={!transcript}
+      >
+        Clear Transcript
+      </button>
 
       <hr />
 
